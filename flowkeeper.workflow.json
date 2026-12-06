@@ -1,0 +1,384 @@
+{
+  "name": "Flowkeeper - nightly n8n workflows backup to GitHub",
+  "nodes": [
+    {
+      "id": "8992cbdb-c973-5bcf-ad47-e248ce1b737e",
+      "name": "Every night",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 2 * * *"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "5452a32c-3082-57ce-9de6-fc04f0a29afc",
+      "name": "Run manually",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        200
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "a4ad0ac5-2dbd-5de6-8235-8e02fde41854",
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        220,
+        100
+      ],
+      "parameters": {
+        "mode": "manual",
+        "includeOtherFields": false,
+        "options": {},
+        "assignments": {
+          "assignments": [
+            {
+              "id": "14fd5339-85ec-53a1-a8d9-8cf470c4f11a",
+              "name": "n8nBaseUrl",
+              "type": "string",
+              "value": "https://n8n.example.com"
+            },
+            {
+              "id": "45f65506-3fb3-53be-a6cc-bb88d3d3cbb0",
+              "name": "githubOwner",
+              "type": "string",
+              "value": "your-github-user"
+            },
+            {
+              "id": "f5da83ea-9305-5d30-a7fd-098d2c8e1f6d",
+              "name": "githubRepo",
+              "type": "string",
+              "value": "n8n-workflows-backup"
+            },
+            {
+              "id": "3ef103e0-7e62-52f7-9d04-92ab554e07f5",
+              "name": "githubBranch",
+              "type": "string",
+              "value": "main"
+            },
+            {
+              "id": "0d1817e3-1af3-594a-a406-4f1df1633289",
+              "name": "folder",
+              "type": "string",
+              "value": "workflows"
+            },
+            {
+              "id": "ee32ec86-71b5-5050-8cc9-4a82adf69d24",
+              "name": "keepActive",
+              "type": "boolean",
+              "value": true
+            },
+            {
+              "id": "b630551f-dd49-5873-88a9-23675be70b19",
+              "name": "deleteRemoved",
+              "type": "boolean",
+              "value": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "7fc1f222-e684-56fe-8f81-b3b11e34d224",
+      "name": "List repo folder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        100
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput",
+      "notes": "GitHub credential: Header Auth, name 'Authorization', value 'Bearer <fine-grained token with Contents: read & write>'. A 404 (folder not created yet) is fine.",
+      "parameters": {
+        "method": "GET",
+        "url": "=https://api.github.com/repos/{{ $json.githubOwner }}/{{ $json.githubRepo }}/contents/{{ $json.folder }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "ref",
+              "value": "={{ $json.githubBranch }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            },
+            {
+              "name": "User-Agent",
+              "value": "flowkeeper"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "59942b51-de5e-5dbe-a487-7df0844bfa2d",
+      "name": "Fetch workflows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        100
+      ],
+      "executeOnce": true,
+      "notes": "n8n credential: Header Auth, name 'X-N8N-API-KEY', value = an n8n API key (Settings > n8n API).",
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Config').first().json.n8nBaseUrl.replace(/\\/+$/, '') }}/api/v1/workflows",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "limit",
+              "value": "100"
+            }
+          ]
+        },
+        "options": {
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "name": "cursor",
+                    "value": "={{ $response.body.nextCursor }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ !$response.body.nextCursor }}",
+              "limitPagesFetched": true,
+              "maxRequests": 50
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "a522c823-1908-5ded-b5aa-72b12f5b9043",
+      "name": "Prepare files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        100
+      ],
+      "parameters": {
+        "jsCode": "// flowkeeper - Prepare files\n// Cleans every workflow fetched from the n8n API and outputs one GitHub Contents API\n// request per file that must be created, updated or deleted. Unchanged files are skipped\n// by comparing git blob SHA-1s, so the nightly run commits nothing when nothing changed.\nconst cfg = $('Config').first().json;\nconst folder = String(cfg.folder || 'workflows').replace(/^\\/+|\\/+$/g, '');\nconst branch = cfg.githubBranch || 'main';\nconst keepActive = cfg.keepActive !== false;\nconst deleteRemoved = cfg.deleteRemoved !== false;\n\n// --- helpers -----------------------------------------------------------------\nfunction sortKeys(v) {\n  if (Array.isArray(v)) return v.map(sortKeys);\n  if (v && typeof v === 'object') {\n    const o = {};\n    for (const k of Object.keys(v).sort()) o[k] = sortKeys(v[k]);\n    return o;\n  }\n  return v;\n}\nfunction slug(s) {\n  const x = String(s || '').toLowerCase().normalize('NFKD').replace(/[\\u0300-\\u036f]/g, '')\n    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60);\n  return x || 'workflow';\n}\n// Minimal SHA-1 (no built-in modules needed in the Code node sandbox)\nfunction sha1(bytes) {\n  const ml = bytes.length, words = [];\n  const withPad = new Uint8Array(((ml + 9 + 63) >> 6) << 6);\n  withPad.set(bytes); withPad[ml] = 0x80;\n  const bitLen = ml * 8, dv = new DataView(withPad.buffer);\n  dv.setUint32(withPad.length - 4, bitLen >>> 0); dv.setUint32(withPad.length - 8, Math.floor(bitLen / 0x100000000));\n  let h0 = 0x67452301, h1 = 0xEFCDAB89, h2 = 0x98BADCFE, h3 = 0x10325476, h4 = 0xC3D2E1F0;\n  const w = new Uint32Array(80);\n  for (let off = 0; off < withPad.length; off += 64) {\n    for (let i = 0; i < 16; i++) w[i] = dv.getUint32(off + i * 4);\n    for (let i = 16; i < 80; i++) { const t = w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]; w[i] = (t << 1) | (t >>> 31); }\n    let a = h0, b = h1, c = h2, d = h3, e = h4;\n    for (let i = 0; i < 80; i++) {\n      let f, k;\n      if (i < 20) { f = (b & c) | (~b & d); k = 0x5A827999; }\n      else if (i < 40) { f = b ^ c ^ d; k = 0x6ED9EBA1; }\n      else if (i < 60) { f = (b & c) | (b & d) | (c & d); k = 0x8F1BBCDC; }\n      else { f = b ^ c ^ d; k = 0xCA62C1D6; }\n      const t = (((a << 5) | (a >>> 27)) + f + e + k + w[i]) >>> 0;\n      e = d; d = c; c = (b << 30) | (b >>> 2); b = a; a = t;\n    }\n    h0 = (h0 + a) >>> 0; h1 = (h1 + b) >>> 0; h2 = (h2 + c) >>> 0; h3 = (h3 + d) >>> 0; h4 = (h4 + e) >>> 0;\n  }\n  return [h0, h1, h2, h3, h4].map(x => x.toString(16).padStart(8, '0')).join('');\n}\nfunction gitBlobSha(buf) {\n  const head = Buffer.from('blob ' + buf.length + '\\0', 'utf8');\n  return sha1(new Uint8Array(Buffer.concat([head, buf])));\n}\n\n// --- existing files in the repository -----------------------------------------\nconst existing = {};\nfor (const it of $('List repo folder').all()) {\n  const j = it.json || {};\n  if (j.type === 'file' && j.name && j.name.endsWith('.json')) existing[j.path] = j.sha;\n}\n\n// --- workflows from n8n ----------------------------------------------------------\nconst workflows = [];\nfor (const it of $('Fetch workflows').all()) {\n  const j = it.json || {};\n  if (Array.isArray(j.data)) workflows.push(...j.data);\n  else if (j.id && j.nodes) workflows.push(j);\n}\n\nconst DROP = ['staticData', 'pinData', 'shared', 'versionId', 'activeVersionId', 'activeVersion',\n  'triggerCount', 'createdAt', 'updatedAt', 'meta', 'isArchived'];\nconst out = [], seen = new Set();\nconst stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');\n\nfor (const wf of workflows) {\n  const w = { ...wf };\n  for (const k of DROP) delete w[k];\n  if (!keepActive) delete w.active;\n  w.tags = (w.tags || []).map(t => (t && t.name) || t);\n  w.nodes = (w.nodes || []).map(n => { const c = { ...n }; delete c.credentials; return c; });\n  const path = `${folder}/${slug(w.name)}--${w.id}.json`;\n  seen.add(path);\n  const buf = Buffer.from(JSON.stringify(sortKeys(w), null, 2) + '\\n', 'utf8');\n  const sha = existing[path];\n  if (sha && sha === gitBlobSha(buf)) continue;           // unchanged\n  const body = { message: `n8n backup ${stamp}: ${sha ? 'update' : 'add'} ${w.name}`, content: buf.toString('base64'), branch };\n  if (sha) body.sha = sha;\n  out.push({ json: { method: 'PUT', path, body } });\n}\n\nif (deleteRemoved && workflows.length > 0) {                // never wipe the folder on an empty API answer\n  for (const [path, sha] of Object.entries(existing)) {\n    if (seen.has(path)) continue;\n    out.push({ json: { method: 'DELETE', path, body: { message: `n8n backup ${stamp}: remove ${path.split('/').pop()}`, sha, branch } } });\n  }\n}\n\nif (out.length === 0) return [{ json: { method: 'NONE', path: '', body: {}, summary: `${workflows.length} workflows, no change` } }];\nreturn out;\n"
+      }
+    },
+    {
+      "id": "c4dc6147-b106-53e6-8287-775dd206e97e",
+      "name": "Anything to commit?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        100
+      ],
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "355d83e4-f5b8-5729-8f4a-4ebf94f60ed6",
+              "leftValue": "={{ $json.method }}",
+              "rightValue": "NONE",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "6cc1fc70-ceec-5f69-a532-45347bb9e7b4",
+      "name": "Commit file",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        0
+      ],
+      "notes": "Same GitHub credential as 'List repo folder'. Batch size 1 avoids 409 conflicts between commits.",
+      "parameters": {
+        "method": "={{ $json.method }}",
+        "url": "=https://api.github.com/repos/{{ $('Config').first().json.githubOwner }}/{{ $('Config').first().json.githubRepo }}/contents/{{ $json.path }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Accept",
+              "value": "application/vnd.github+json"
+            },
+            {
+              "name": "X-GitHub-Api-Version",
+              "value": "2022-11-28"
+            },
+            {
+              "name": "User-Agent",
+              "value": "flowkeeper"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 300
+            }
+          }
+        }
+      }
+    },
+    {
+      "id": "b651bf6c-a3e1-5122-8d4a-2b1a0b379c3e",
+      "name": "No change",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1320,
+        200
+      ],
+      "parameters": {}
+    }
+  ],
+  "connections": {
+    "Every night": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run manually": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "List repo folder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List repo folder": {
+      "main": [
+        [
+          {
+            "node": "Fetch workflows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch workflows": {
+      "main": [
+        [
+          {
+            "node": "Prepare files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare files": {
+      "main": [
+        [
+          {
+            "node": "Anything to commit?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Anything to commit?": {
+      "main": [
+        [
+          {
+            "node": "Commit file",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No change",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "saveDataSuccessExecution": "none",
+    "saveManualExecutions": true,
+    "executionTimeout": 900
+  },
+  "pinData": {},
+  "tags": []
+}
